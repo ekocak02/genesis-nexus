@@ -1,0 +1,22 @@
+[build-system]
+requires = ["uv_build>=0.12.19,<0.13"]
+build-backend = "uv_build"
+
+[project]
+name = "genesis-nexus"
+version = "0.1.0"
+description = "A local task, review, and recovery ledger for trusted hosts"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "Genesis Contributors"}]
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+genesis-nexus = "genesis_nexus.__main__:main"
+
+[tool.uv.build-backend]
+module-root = ""
+source-include = ["SKILL.md", "docs/**", "examples/**", "tests/**"]
+source-exclude = [".nexus/**", ".agents/**", ".claude/**"]

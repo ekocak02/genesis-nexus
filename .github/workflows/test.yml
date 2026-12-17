@@ -1,0 +1,90 @@
+name: Nexus
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Run local tests
+        run: python -B -m unittest discover -s tests -v
+      - name: Provision the build tool
+        run: python -m pip install uv==0.12.19
+      - name: Verify the package offline
+        run: |
+          python -B - <<'PY'
+          from email.parser import BytesParser
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          import tarfile
+          import tempfile
+          import zipfile
+
+          uv = ["uv", "--offline", "--no-cache", "--no-config", "--no-python-downloads"]
+          env = os.environ.copy()
+          env.pop("PYTHONPATH", None)
+          license_text = Path("LICENSE").read_bytes()
+          with tempfile.TemporaryDirectory() as directory:
+              root = Path(directory)
+              output = root / "dist"
+              subprocess.run([*uv, "build", "--wheel", "--out-dir", output], check=True, env=env)
+              subprocess.run([*uv, "build", "--sdist", "--out-dir", output], check=True, env=env)
+              wheel, = output.glob("*.whl")
+              sdist, = output.glob("*.tar.gz")
+              source = root / "source"
+              with tarfile.open(sdist) as archive:
+                  archive.extractall(source, filter="data")
+              unpacked, = source.iterdir()
+              for name in ("SKILL.md", "docs/coordination.md", "examples/relay.py", "tests/test_cli.py"):
+                  assert (unpacked / name).is_file()
+              rebuild = root / "rebuild"
+              subprocess.run([*uv, "build", "--wheel", "--out-dir", rebuild, unpacked], check=True, env=env)
+              rebuilt, = rebuild.glob("*.whl")
+              assert rebuilt.read_bytes() == wheel.read_bytes(), "source distribution rebuild differs"
+
+              with zipfile.ZipFile(wheel) as archive:
+                  metadata, = (name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
+                  info = BytesParser().parsebytes(archive.read(metadata))
+                  license_path = metadata.removesuffix("METADATA") + "licenses/LICENSE"
+                  assert info["Name"] == "genesis-nexus"
+                  assert info["License-Expression"] == "MIT"
+                  assert info["License-File"] == "LICENSE"
+                  assert archive.read(license_path) == license_text
+
+              venv = root / "venv"
+              python = venv / "bin/python"
+              subprocess.run([*uv, "venv", "--python", sys.executable, venv], check=True, cwd=root, env=env)
+              subprocess.run([*uv, "pip", "install", "--python", python, "--no-index", "--no-deps", wheel],
+                             check=True, cwd=root, env=env)
+              cli = venv / "bin/genesis-nexus"
+              prefix = [cli, "--db", "wheel.sqlite3", "--project", "wheel"]
+
+              def nexus(*args):
+                  return json.loads(subprocess.check_output([*prefix, *args], cwd=root, env=env, text=True))
+
+              nexus("register", "worker", "calculate", "--verified")
+              nexus("plan", '[{"id":"sum","capability":"calculate","criteria":"Sum equals 5."}]')
+              ticket = nexus("claim", "sum", "worker")
+              nexus("finish", json.dumps(ticket), '{"sum":5}')
+              nexus("review", "sum", str(ticket["revision"]), "accept", "Verified independently")
+              status = nexus("status", "sum")
+              assert status["state"] == "accepted" and status["result"] == {"sum": 5}
+              subprocess.run([*uv, "pip", "uninstall", "--python", python, "genesis-nexus"],
+                             check=True, cwd=root, env=env)
+              assert not cli.exists()
+              print(f"Verified {wheel.name}, {sdist.name}, and the installed CLI lifecycle")
+          PY
