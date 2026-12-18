@@ -154,6 +154,33 @@ including after a void. Never rename an operation to replay it.
    revisions and rerun affected branches. Discard obsolete tickets,
    approvals and handoff packets.
 
+## Inspection and polling
+
+`ready()` reports pending tasks whose prerequisites have been accepted and
+whose unresolved effects are clear. For example, a task can appear in that
+list when the sole capable participant is busy. `status(task)["eligible"]`
+accounts for availability, verified capability, independence and capacity
+at the time of the status call. The subsequent atomic `claim` remains the
+authority for an assignment. Handle a denied claim even after an eligible
+status.
+
+`ready()`, `status()`, `history()` and `handoff()` use the same transactional
+clock observation as task transitions. They acquire SQLite's writer lock,
+persist the sampled time and can fence running tickets on expiry or a clock
+fault. The next recovery call performs the eligible resets. `history()`
+also reads and decodes the full event log. `handoff()` constructs and hashes
+the current inputs and accepted dependencies. Their cost can grow with a
+project, even when assignments remain unchanged.
+
+For a dashboard, let the trusted host refresh displayed data on meaningful
+transitions or at a measured polling interval. Cache the display snapshot
+with its observation time, and share it across consumers. Keep fresh
+inspection, recovery and atomic claims in the scheduling path. A cached
+display can become stale as time, availability and task revisions change.
+NEXUS currently provides transactional inspection, so a separate dashboard
+read implementation should be evaluated against the clock and lease model
+before introducing it.
+
 ## Trusted commands and portable evidence
 
 `transport.run_json(argv, request, cwd=...)` requires a trusted POSIX

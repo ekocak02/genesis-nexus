@@ -1,7 +1,9 @@
 """Core invariants including sustained contention between separate processes."""
 import multiprocessing
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from genesis_nexus import Nexus, Error
@@ -92,6 +94,39 @@ class Core(unittest.TestCase):
             reopened.claim("x", "a")
         with self.assertRaises(Error):
             Nexus(self.path, "other")
+
+    def test_graph_ready_does_not_guarantee_claim_eligibility(self):
+        n = self.n
+        n.plan([task("x"), task("y")])
+        first = n.claim("x", "a")
+        self.assertEqual(n.ready(), ["y"])
+        status = n.status("y")
+        self.assertEqual(status["eligible"], [])
+        self.assertEqual(status["unavailable"], {"a": "capacity exhausted"})
+        with self.assertRaisesRegex(Error, "capacity exhausted"):
+            n.claim("y", "a")
+        n.release(first, "handoff")
+        self.assertEqual(n.status("y")["eligible"], ["a"])
+
+    def test_inspection_observes_clock_and_fences_expired_ticket(self):
+        n = self.n
+        n.plan([task("x", budget=5, max_attempts=5)])
+        for inspect in (n.ready, n.history, lambda: n.status("x"), lambda: n.handoff("x")):
+            with self.subTest(inspect=inspect):
+                old = n.claim("x", "a", ttl=1)
+                self.now += 1
+                inspect()
+                # Read the persisted state directly so a second Nexus call cannot
+                # hide whether the inspection itself observed the expiry.
+                with closing(sqlite3.connect(self.path)) as db:
+                    self.assertEqual(db.execute("SELECT last FROM metadata").fetchone(), (self.now,))
+                    self.assertEqual(db.execute("SELECT state,expires FROM tasks WHERE id='x'").fetchone(),
+                                     ("running", None))
+                    self.assertEqual(db.execute("SELECT kind FROM events ORDER BY seq DESC LIMIT 1").fetchone(),
+                                     ("fence",))
+                with self.assertRaisesRegex(Error, "expired ticket"):
+                    n.finish(old, {})
+                self.assertEqual(n.recover(), ["x"])
 
     def test_graph(self):
         n = self.n
