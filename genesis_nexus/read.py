@@ -110,7 +110,11 @@ def latest_event(db, task_id, kind, *, max_bytes):
 
 
 def effects_to_recover(db, operation, cleaned_kind, published_receipt):
-    """Return unknown effects and verified publications without a cleanup acknowledgement."""
+    """Return unknown effects and verified publications without a cleanup acknowledgement.
+
+    Events of cleaned_kind must store the compact JSON object {"key":"<effect key>"}.
+    The cleanup payload and published_receipt are matched by exact stored JSON text.
+    """
     cursor = db.execute("""SELECT e.task,e.key,e.payload,e.state,e.revision,e.epoch,e.owner
         FROM effects e LEFT JOIN events cleaned
             ON cleaned.kind=? AND cleaned.task=e.task AND cleaned.data=json_object('key',e.key)
@@ -122,7 +126,11 @@ def effects_to_recover(db, operation, cleaned_kind, published_receipt):
 
 
 def invalidated_tasks(db, capability, event_kind):
-    """Find blocked tasks whose revision follows the latest invalidation event."""
+    """Find blocked tasks whose revision follows the latest invalidation event.
+
+    Events of event_kind must have a JSON integer field "revision" containing
+    the invalidated revision, e.g. {"revision": 1} for a task now at revision 2.
+    """
     return {row[0] for row in db.execute("""
         SELECT t.id FROM tasks t
         JOIN (SELECT task, MAX(seq) AS seq FROM events WHERE kind=? GROUP BY task) latest
